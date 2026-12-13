@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Azur Promilia Lab</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script>
+  // theme before first paint: html[data-theme] = atlas | starsea; ?theme= overrides (screenshots)
+  try {
+    const t = new URLSearchParams(location.search).get("theme") || localStorage.getItem("azurlab.theme");
+    document.documentElement.dataset.theme = ["atlas", "starsea"].includes(t) ? t : "atlas";
+  } catch (e) {}
+</script>
+<link rel="icon" href="/static/favicon.png">
+<link rel="stylesheet" href="/static/style.css">
+<script type="importmap">
+{"imports": {"three": "/static/vendor/three/three.module.js",
+             "three/addons/": "/static/vendor/three/addons/"}}
+</script>
+</head>
+<body>
+<div id="shell">
+<header id="topbar">
+  <div id="brand">
+    <img id="brand-logo" src="/static/logo.png" alt="">
+    <span class="brand-copy">
+      <span class="brand-title">Azur Promilia Lab</span>
+      <span class="brand-subtitle">installed-client extraction · E:\azur_promilia_lab</span>
+    </span>
+  </div>
+  <nav id="view-tabs">
+    <button class="view-tab" data-view="overview">Overview</button>
+    <button class="view-tab" data-view="characters">Characters</button>
+    <button class="view-tab" data-view="images">Images</button>
+    <button class="view-tab" data-view="audio">Audio</button>
+    <button class="view-tab" data-view="tables">Tables</button>
+    <button class="view-tab dev" data-view="method">Method</button>
+    <button class="view-tab dev" data-view="assets">Assets</button>
+    <button class="view-tab dev" data-view="files">Extracted files</button>
+  </nav>
+  <div class="topbar-actions">
+    <label class="topbar-control dev-switch" title="Show the raw asset, file and method pages"><input type="checkbox" id="dev-toggle"><span class="topbar-control-label">Developer</span></label>
+    <label class="topbar-control"><span class="topbar-control-label">Theme</span>
+      <select id="theme"><option value="atlas">Atlas</option><option value="starsea">Starsea</option></select>
+    </label>
+  </div>
+</header>
+<main id="views">
+  <section id="overview" class="page-view scroll-view"><div class="page-inner" id="overview-body"></div></section>
+
+  <section id="method" class="page-view scroll-view"><article class="md page-inner" id="readme"></article></section>
+
+  <section id="assets" class="page-view">
+    <div class="app">
+      <aside class="left">
+        <header>
+          <h1>Assets</h1>
+          <form id="asset-form" class="filters">
+            <div class="row2">
+              <label class="topbar-control"><span class="topbar-control-label">Layer</span><select name="layer"><option>patch</option><option>builtin</option></select></label>
+              <label class="topbar-control grow"><span class="topbar-control-label">Package</span><select name="package"><option value="">all packages</option></select></label>
+            </div>
+            <input name="q" class="search" placeholder="path words or asset id, e.g. Character Prefab pre_1_13">
+            <div class="row2"><button class="primary">Search</button><span class="hint" id="asset-count"></span></div>
+          </form>
+        </header>
+        <div class="list" id="asset-list"></div>
+      </aside>
+      <div class="splitter"></div>
+      <section class="right" id="asset-detail"><p class="empty">Pick an asset. Bundle objects decode on demand from the installed game.</p></section>
+    </div>
+  </section>
+
+  <section id="files" class="page-view">
+    <div class="app">
+      <aside class="left">
+        <header><h1>Extracted files</h1><div class="crumbs" id="crumbs"></div></header>
+        <div class="list" id="file-list"></div>
+      </aside>
+      <div class="splitter"></div>
+      <section class="right" id="file-view"><p class="empty">Pick a file under exports/raw.</p></section>
+    </div>
+  </section>
+
+  <section id="tables" class="page-view">
+    <div class="app">
+      <aside class="left">
+        <header><h1>Tables</h1>
+          <div class="filters"><input id="table-filter" class="search" placeholder="filter tables  ( / to focus )">
+            <div class="row2"><label class="hint"><input type="checkbox" id="hide-empty" checked> hide schema-only</label><span class="hint" id="table-count"></span></div></div>
+        </header>
+        <div class="list" id="table-list"></div>
+      </aside>
+      <div class="splitter"></div>
+      <section class="right">
+        <div class="right-head"><input id="row-filter" class="search" placeholder="filter rows"><span class="hint" id="table-info"></span></div>
+        <div id="table-view" class="table-wrap"><p class="empty">Pick a table. Columns ending in <code>@chs</code> hold resolved text.</p></div>
+      </section>
+    </div>
+  </section>
+
+  <section id="characters" class="page-view">
+    <div class="app">
+      <aside class="left">
+        <header><h1>Characters</h1>
+          <form id="char-form" class="filters">
+            <input name="q" class="search" placeholder="name, prefab or part, e.g. 咕咕 / pre_2_81 / hair">
+            <div class="chips" id="char-roles"></div>
+            <div class="row2"><span class="hint" id="char-count"></span><span class="hint kbd-hint">↑ ↓ step · Esc gallery</span></div>
+          </form>
+        </header>
+        <div class="list" id="char-list"></div>
+      </aside>
+      <div class="splitter"></div>
+      <section class="right char-right">
+        <div id="viewer"><div class="viewer-hint" id="viewer-hint">Build or pick a built prefab to view its glTF.</div><div id="char-gallery"></div></div>
+        <div id="char-info"></div>
+      </section>
+    </div>
+  </section>
+
+  <section id="images" class="page-view">
+    <div class="app">
+      <aside class="left img-left">
+        <header><h1>Images</h1>
+          <div class="filters">
+            <input id="img-q" class="search" placeholder="file name words, e.g. head 101003 / item fish / loading" autocomplete="off">
+            <div class="img-sortrow">
+              <label class="dim">sort</label>
+              <select id="img-sort">
+                <option value="path">folders (category → folder)</option>
+                <option value="name">name</option>
+                <option value="size-desc">file size ↓</option>
+                <option value="size-asc">file size ↑</option>
+                <option value="px-desc">pixels ↓</option>
+              </select>
+              <button type="button" id="img-reset" title="clear search and filters">Reset</button>
+            </div>
+            <details class="filter-section" open><summary>category</summary><div class="chips" id="img-cats"></div></details>
+            <details class="filter-section"><summary>kind</summary><div class="chips" id="img-kinds"></div></details>
+            <div class="hint" id="img-list-meta"></div>
+          </div>
+        </header>
+        <div id="img-list-wrap" tabindex="0"><div id="img-list-spacer"></div><div id="img-list"></div></div>
+      </aside>
+      <div class="splitter"></div>
+      <section class="right img-side" id="img-detail"><p class="empty">Loading the image index…</p></section>
+    </div>
+  </section>
+
+  <section id="audio" class="page-view">
+    <div class="app">
+      <aside class="left">
+        <header><h1>Audio</h1>
+          <form id="audio-form" class="filters">
+            <input name="q" class="search" placeholder="name, line or character, e.g. 咕咕 / 宝藏 / Play_Mus">
+            <div class="chips" id="audio-tags"></div>
+            <div class="row2"><label class="topbar-control grow"><span class="topbar-control-label">Character</span><select name="char"><option value="">any</option></select></label></div>
+            <div class="row2">
+              <label class="topbar-control"><span class="topbar-control-label">Voice</span><select name="lang"><option>chs</option><option>jp</option><option>kr</option></select></label>
+              <button class="primary">Search</button><span class="hint" id="audio-count"></span>
+            </div>
+          </form>
+        </header>
+        <div class="list" id="audio-list"></div>
+      </aside>
+      <div class="splitter"></div>
+      <section class="right" id="audio-detail"><p class="empty">Pick an event. Media decode through vgmstream on demand.</p></section>
+    </div>
+  </section>
+</main>
+</div>
+<script type="module" src="/static/app.js"></script>
+</body>
+</html>

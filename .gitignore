@@ -1,0 +1,11 @@
+data/
+exports/
+reports/
+__pycache__/
+*.pyc
+scratch/
+tmp/
+tests/
+CLAUDE.md
+azurlab.local.json
+tools/
