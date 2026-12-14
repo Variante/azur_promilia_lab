@@ -146,7 +146,8 @@ face regions from `_ILMMap.z` (skin tint only on skin, so eye whites stay
 white; region 1 is the eyelash strip, recoloured from `_DyeingColorAMin/Max`,
 else the lashes stay white); eye iris lerps; eyebrow tint. The viewer adds a port of the toon
 lighting, the Eyes pass (night tint and the two view-rotated highlight
-layers), the effect shaders (`Effect/Common`, `Effect/Crystal`), the game's
+layers), the Hair pass (ramp overlay, paint highlight, matcap and back rims),
+the effect shaders (`Effect/Common`, `Effect/Crystal`), the game's
 ACES + grading LUT tone path and bloom (each documented where it is
 implemented in `webui/app.js`). Three traps: game normal maps are two-channel
 (rebuild z); HDR-flagged material colours are already linear; and day is
@@ -203,8 +204,9 @@ assemble Parts, so use `azurlab.character` for characters.
 3. HybridCLR hot-update DLLs: decrypted natively, out of reach offline.
 4. Recipe items that reach no declared renderer (partType 0): runtime target
    unknown.
-5. Toon lighting, matcap, outline and face blusher/makeup are read from DXBC
-   but only partly reproduced.
+5. Character shading ported: Standard (diffuse/rim), Eyes, Hair. Not yet:
+   NewFace (SDF face shadow, blusher/makeup), Eyebrow, the Standard matcap
+   and specular/wet terms, outlines.
 6. MagicaCloth2 capsule `length`: end-sphere distance or total length? Some
    head capsules swallow the side bangs under the first reading; neither
    reading is proven (the solver is native code).

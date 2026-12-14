@@ -1239,6 +1239,7 @@ float azSmooth(float x){x=clamp(x,0.,1.);return x*x*(3.-2.*x);}`)
 async function toonMaterial(lit, info, base) {
   if (info && EFFECT_SHADERS.has(info.shader)) return effectMaterial(lit, info, base);
   if (info && info.shader === EYES_SHADER && info.textures?._DiffuseMap) return eyesMaterial(lit, info, base);
+  if (info && info.shader === HAIR_SHADER) return hairMaterial(lit, info, base);
   if (!info || !TOON_SHADERS.has(info.shader)) return null;
   const tx = info.textures || {}, f = info.floats || {}, c = linColors(info);
   if (!tx._ColorRamp || !tx._ILMMap || !tx._DiffuseMap) return null;
@@ -1377,6 +1378,106 @@ uniform vec4 az_scale; uniform vec3 az_hlC1, az_hlC2; varying float azVR; varyin
   m.userData.toon = true;
   return m;
 }
+// `Lens Render Pipeline/Character/Hair` pass CharacterGbuffer (DXBC via
+// azurlab.shaderprog; the _MATCAP_ON variant compiles to the same program).
+// albedo = azurlab.albedo.bake_hair (gradient, part colour, saturation, * AO);
+// D = _DiffuseMap (b = AO, a = part mask, g = paint-highlight mask):
+//   p     = smoothstep(saturate((D.a - 0.05) * 1.052632))
+//   ramp  = _ColorRamp(AO * saturate(halfL), (1.5 - _DayNightValue) * texel.y)
+//           * (1 + _AOIntensity_Rump * (max(AO, _AOClamp_Rump) - 1))
+//   O     = overlay(ramp, mix(_RampColor, _RampPartColor, p * (_UseRampPartColor >= .5)))  (keyed on ramp)
+//   c     = albedo * mix(mix(luma(O), O, _ColorSaturation), O, AO^0.3)
+//   paint : w = saturate(2 * _PaintHighlightDayColor.a * (0.15 + 0.85 * smoothstep(saturate(N.xz . normalize(L.xz))))
+//               * (0.8 + 0.2 * Day) * smoothstep(saturate((N.V - 0.6) * 2.5)) * AO^2 * D(uv.v - 0.045 V.y).g)
+//           c = mix(c, overlay(c, _PaintHighlightDayColor) keyed on the colour, w)
+//   rim   : c += smoothstep(_FresnelMin, _FresnelMax, 1-N.V) * (1 + _RimLightColorRatio * (_ColorMaxR - 1))
+//               * _RimIntensity * (N.L + 1)/2 * AO^4 * _Matcap(sphere map of reflect(-V, N) in view space)
+//   back  : s = _BackRimIntensity * (1 - (Lv.z/|Lv.xz| * .5 + .5))^8 * saturate(n(Nv.xy).n(Lv.xy))^3
+//               * smoothstep(_BackFresnelMin, _BackFresnelMax, 1-N.V) * AO^3;  c = mix(c, max(c, softlight(c, L)), s)
+//   c += (1-N.V)^_FresnelPow * _RimLightStrength * _RimLightColor
+//   c *= 1 + 0.2 * min(L, normalize(L) * AO * _MainLightColorLimit)
+// Left at neutral: the hair light-height clamp _GlobalHairCustomLightDir, the
+// fake sky light (_HairFakeSkyLightPower/Scale), _BackRimLightIntensityClamp
+// and weather/script colour adjustments are runtime globals not stored in any
+// material; the vertex-colour brighten/skin tints are not in the bake either.
+const HAIR_SHADER = "Lens Render Pipeline/Character/Hair";
+async function hairMaterial(lit, info, base) {
+  const tx = info.textures || {}, f = info.floats || {}, c = linColors(info);
+  if (!tx._ColorRamp || !tx._DiffuseMap) return null;
+  const [ramp, diff, cap] = await Promise.all([
+    loadTex(base + tx._ColorRamp.file, { srgb: true, flipY: true }),
+    texOf(base, tx._DiffuseMap, false), tx._Matcap ? texOf(base, tx._Matcap, true) : null]);
+  if (!ramp || !diff) return null;
+  ramp.minFilter = THREE.LinearFilter; ramp.generateMipmaps = false;
+  const col = (k, d = [1, 1, 1]) => new THREE.Color(...(c[k] || d).slice(0, 3));
+  const m = new THREE.MeshLambertMaterial({ map: lit.map, color: 0xffffff, transparent: lit.transparent,
+    alphaTest: lit.alphaTest, side: lit.side, opacity: lit.opacity, depthWrite: lit.depthWrite });
+  m.name = lit.name;
+  const paint = c._PaintHighlightDayColor || [0, 0, 0, 0];
+  const u = {
+    az_tRamp: { value: ramp }, az_tDiff: { value: diff }, az_tCap: { value: cap || WHITE_TEX },
+    az_rampTexelY: { value: 1 / (ramp.image?.height || 10) }, az_dayNight: AZ_DAY,
+    az_ao: { value: new THREE.Vector2(f._AOIntensity_Rump ?? 0, f._AOClamp_Rump ?? 0) },
+    az_rampC: { value: col("_RampColor") }, az_rampPartC: { value: col("_RampPartColor") },
+    az_usePart: { value: (f._UseRampPartColor ?? 0) >= 0.5 ? 1 : 0 }, az_sat: { value: f._ColorSaturation ?? 1 },
+    az_paint: { value: new THREE.Vector4(...paint) },
+    az_fres: { value: new THREE.Vector3(f._FresnelMin ?? 0.5, f._FresnelMax ?? 1, f._FresnelPow ?? 5) },
+    az_rimTint: { value: new THREE.Color(1, 1, 1).lerp(col("_ColorMaxR"), f._RimLightColorRatio ?? 0) },
+    az_rimI: { value: cap ? f._RimIntensity ?? 0 : 0 },
+    az_back: { value: new THREE.Vector3(f._BackRimIntensity ?? 0, f._BackFresnelMin ?? 0, f._BackFresnelMax ?? 1) },
+    az_rimStrength: { value: f._RimLightStrength ?? 0 }, az_rimLightColor: { value: col("_RimLightColor") },
+    az_mainLight: { value: new THREE.Color(1, 1, 1) },
+  };
+  m.onBeforeCompile = (sh) => {
+    Object.assign(sh.uniforms, u);
+    sh.fragmentShader = sh.fragmentShader
+      .replace("#include <common>", `#include <common>
+uniform sampler2D az_tRamp, az_tDiff, az_tCap; uniform float az_rampTexelY, az_dayNight, az_usePart, az_sat, az_rimI, az_rimStrength;
+uniform vec2 az_ao; uniform vec3 az_rampC, az_rampPartC, az_fres, az_rimTint, az_back, az_rimLightColor, az_mainLight; uniform vec4 az_paint;
+vec3 azOverlay(vec3 k, vec3 o) { return mix(2.0 * k * o, 1.0 - 2.0 * (1.0 - k) * (1.0 - o), step(0.5, k)); }`)
+      .replace("#include <opaque_fragment>", `
+{
+  vec4 D = texture2D(az_tDiff, vMapUv);
+  float AO = D.b;
+  float p = smoothstep(0.0, 1.0, saturate((D.a - 0.05) * 1.052632));
+  vec3 ldV = normalize(directionalLights[0].direction), vdV = normalize(vViewPosition);
+  vec3 N = normalize((vec4(normal, 0.0) * viewMatrix).xyz), L = normalize((vec4(ldV, 0.0) * viewMatrix).xyz);
+  vec3 V = normalize((vec4(vdV, 0.0) * viewMatrix).xyz);
+  float ndl = dot(N, L), ndv = saturate(dot(N, V)), halfL = (ndl + 1.0) * 0.5, fr = 1.0 - ndv;
+  vec3 ramp = texture2D(az_tRamp, saturate(vec2(AO * saturate(halfL), (1.5 - az_dayNight) * az_rampTexelY))).rgb
+    * (1.0 + az_ao.x * (max(AO, az_ao.y) - 1.0));
+  vec3 O = azOverlay(ramp, mix(az_rampC, az_rampPartC, p * az_usePart));
+  float lO = dot(O, vec3(0.2125, 0.7154, 0.0721));
+  vec3 colr = diffuseColor.rgb * mix(mix(vec3(lO), O, az_sat), O, pow(max(AO, 1e-5), 0.3));
+  // paint highlight; glTF v = 1 - Unity v, so Unity's -0.045 V.y offset is +0.045 here
+  float mask = texture2D(az_tDiff, vMapUv + vec2(0.0, 0.045 * V.y)).g;
+  float s1 = smoothstep(0.0, 1.0, saturate((ndv - 0.6) * 2.5)) * AO * AO;
+  float dirT = 0.15 + 0.85 * smoothstep(0.0, 1.0, saturate(dot(normalize(L.xz + 1e-6), N.xz)));
+  float w = saturate(2.0 * dirT * (0.8 + 0.2 * az_dayNight) * s1 * mask * az_paint.w);
+  colr = mix(colr, azOverlay(az_paint.rgb, colr), w);
+  // matcap rim: sphere-map uv of the view-space reflection (x mirrored back to Unity's)
+  vec3 R = normalize((viewMatrix * vec4(reflect(-V, N), 0.0)).xyz); R.x = -R.x;
+  vec2 cuv = R.xy / (2.828427 * sqrt(R.z + 1.0)) + 0.5;
+  colr += smoothstep(az_fres.x, az_fres.y, fr) * az_rimTint * az_rimI * halfL * AO * AO * AO * AO
+    * texture2D(az_tCap, vec2(cuv.x, 1.0 - cuv.y)).rgb;
+  // back rim (soft light toward the main light colour)
+  vec3 Lv = ldV, Nv = normalize(normal);
+  float t = pow(1.0 - (Lv.z / max(length(Lv.xz), 1e-4) * 0.5 + 0.5), 8.0);
+  float dd = pow(saturate(dot(normalize(Nv.xy + 1e-6), normalize(Lv.xy + 1e-6))), 3.0);
+  float sb = az_back.x * t * dd * smoothstep(az_back.y, az_back.z, fr) * AO * AO * AO;
+  vec3 Lc = az_mainLight, cc = max(colr, 0.0);
+  vec3 soft = mix(2.0 * cc * Lc + cc * cc * (1.0 - 2.0 * Lc), 2.0 * cc * (1.0 - Lc) + sqrt(cc) * (2.0 * Lc - 1.0), step(0.5001, Lc));
+  colr = mix(colr, max(colr, soft), sb);
+  colr += pow(saturate(fr), az_fres.z) * az_rimStrength * az_rimLightColor;
+  colr *= 1.0 + 0.2 * min(az_mainLight, normalize(az_mainLight) * AO);
+  outgoingLight = colr;
+}
+#include <opaque_fragment>`);
+  };
+  m.customProgramCacheKey = () => "azurlab-hair";
+  m.userData.toon = true;
+  return m;
+}
 async function prepareToon(model, url) {
   const base = url.slice(0, url.lastIndexOf("/") + 1);
   let infos = [];
@@ -1401,7 +1502,7 @@ async function prepareToon(model, url) {
 
 // "albedo" shows the base colour unlit: that is what character.py bakes from
 // the shader's own albedo math (azurlab.albedo); "lit" is three.js PBR; "toon"
-// ports the game's Standard and Eyes character shaders (others fall back to albedo).
+// ports the game's Standard, Eyes and Hair character shaders (others fall back to albedo).
 function applyShading(v) {
   const mode = localStorage.getItem("azurlab.shading") || "toon";
   v.model?.traverse((o) => {
