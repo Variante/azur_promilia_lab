@@ -753,13 +753,15 @@ async function loadModel(url) {
 //                         v = (2L - _DayNightValue - 0.5) * texel.y)   (L>0; L=0 -> 1)
 //   ao       = 1 + (L==1 ? 0 : _AOIntensity_Rump) * (ILM.a^_AORampPower - 1)
 //   colour   = albedo * ramp * ao;  L=0: * (1 + ILM.g * (_EmissiveIntensity-1))
-//   rim      = mix(colour, max(colour, mix(_RimColor, mainLight, _RimMainLightRatio) * halfLambert),
+//   rim      = mix(colour, max(colour, mix(_RimColor, mainLight * (1 - _DayNightValue/2), _RimMainLightRatio) * halfLambert),
 //                  smoothstep(_FresnelMin, _FresnelMax, 1-N.V) * (L>0) * ILM.g^(1/2.2))
 //              + (1-N.V)^_FresnelPow * _RimLightStrength * _RimLightColor
 //   colour  *= 1 + 0.2 * min(mainLight, normalize(mainLight) * (L==1 ? 1 : ILM.a))
 // Globals the client sets at runtime (_MainLightColor, _DayNightValue,
 // _MainLightColorLimit, weather/timeline grading) use neutral values here:
-// white light, day, limit 1. The albedo is the baked one (azurlab.albedo, which
+// white light, day, limit 1. Day is _DayNightValue = 1: the Eyes pass tints its
+// colour by (0.843,0.925,0.961) + 0.157.. * value, neutral only at 1, so 0 is
+// night and selects each layer's cool ramp row (the mauve kibo bodies). The albedo is the baked one (azurlab.albedo, which
 // already applies dye and the skin layer). Matcaps, wetness and the BRDF
 // highlight block are not ported.
 const TOON_SHADERS = new Set(["Lens Render Pipeline/Character/Standard", "Lens Render Pipeline/Character/Standard_Transparent"]);
@@ -1234,7 +1236,7 @@ async function toonMaterial(lit, info, base) {
   m.name = lit.name;
   const u = {
     az_tRamp: { value: ramp }, az_tIlm: { value: ilm }, az_tDiff: { value: diff },
-    az_rampTexelY: { value: 1 / (ramp.image?.height || 10) }, az_dayNight: { value: 0 },
+    az_rampTexelY: { value: 1 / (ramp.image?.height || 10) }, az_dayNight: { value: 1 },
     az_aoRump: { value: f._AOIntensity_Rump ?? 0 }, az_aoPow: { value: f._AORampPower ?? 1 },
     az_emissive: { value: f._EmissiveIntensity ?? 1 },
     az_fresMin: { value: f._FresnelMin ?? 0.5 }, az_fresMax: { value: f._FresnelMax ?? 1 }, az_fresPow: { value: f._FresnelPow ?? 5 },
@@ -1269,7 +1271,7 @@ uniform float az_trans, az_hasNrmA; uniform sampler2D az_tNrmA; varying float az
   vec3 colr = diffuseColor.rgb * rampC * ao;
   if (L < 0.5) colr *= 1.0 + ilm.g * (az_emissive - 1.0);
   float fr = 1.0 - ndv;
-  vec3 rimTarget = max(colr, mix(az_rimColor, az_mainLight, az_rimRatio) * halfL);
+  vec3 rimTarget = max(colr, mix(az_rimColor, az_mainLight * (1.0 - 0.5 * az_dayNight), az_rimRatio) * halfL);
   float rimW = smoothstep(az_fresMin, az_fresMax, fr) * (L > 0.5 ? 1.0 : 0.0) * pow(max(ilm.g, 0.0), 1.0 / 2.2);
   colr = mix(colr, rimTarget, rimW);
   colr += pow(saturate(fr), az_fresPow) * az_rimStrength * az_rimLightColor;

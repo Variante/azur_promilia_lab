@@ -158,7 +158,7 @@ FACE_TINTS = ((2, "_MaskColor02"), (4, "_MaskColor03"), (3, "_MaskColor04"), (5,
               (6, "_MaskColor06"), (7, "_MaskColor07"), (8, "_MaskColor08"))
 
 
-def bake_face(B, colors, floats=None, ilm=None):
+def bake_face(B, colors, floats=None, ilm=None, dye=None):
     """`Character/NewFace` CharacterGbuffer base colour up to the dye layer.
 
     Without an `_ILMMap` only the skin tint over the whole map (old reading).
@@ -166,8 +166,14 @@ def bake_face(B, colors, floats=None, ilm=None):
     only (the sclera, mouth and teeth regions keep the base map); region k
     gets `lerp(c, c * _MaskColorNN, _MaskColorNN.a)` per `FACE_TINTS`
     (`_MaskColor02` only when `_UseDiffuse < 0.5`); then the AO desaturation
-    and darkening by `_BaseMap.a` as in `skin_layer`.  The timeline gradient,
-    blusher/dye, makeup and expression layers are not applied.
+    and darkening by `_BaseMap.a` as in `skin_layer`.  Region 1 is the
+    eyelash strip (`_UseDiffuse < 0.5`): its colour is replaced by
+    `lerp(_DyeingColorAMin, _DyeingColorAMax, smoothstep(_AMin, _AMax, c.r))`,
+    then lerped to `_DyeingColorA` by `_DyeingTex.a * _DyeingColorA.a` where
+    uv.v < 0.3 (the bottom 30 % of the exported image); without it the lashes
+    keep the white base map.  The timeline gradient, blusher and the R/G/B dye
+    layers (applied before the lash read in the shader), makeup and expression
+    layers are not applied.
     """
     floats = floats or {}
     c = B[..., :3]
@@ -187,7 +193,19 @@ def bake_face(B, colors, floats=None, ilm=None):
     sat_k = float(floats.get("_AOColorSaturation", 1.0))
     sat = np.clip(w * (1 - sat_k) + sat_k, 0, 1)
     l = (c @ LUMA)[..., None]
-    return (l + (c - l) * sat) * (1 + float(floats.get("_AOIntensity", 0.0)) * (w - 1))
+    c = (l + (c - l) * sat) * (1 + float(floats.get("_AOIntensity", 0.0)) * (w - 1))
+    lo, hi = color(colors, "_DyeingColorAMin", None), color(colors, "_DyeingColorAMax", None)
+    if not use_diffuse and lo is not None and hi is not None:
+        a0, a1 = float(floats.get("_AMin", 0.0)), float(floats.get("_AMax", 1.0))
+        t = smoothstep(np.clip((c[..., 0:1] - a0) / max(a1 - a0, 1e-6), 0, 1))
+        lash = lo[:3] + (hi[:3] - lo[:3]) * t
+        da = color(colors, "_DyeingColorA", None)
+        if dye is not None and da is not None:
+            v_low = (np.arange(c.shape[0]) >= c.shape[0] * 0.7)[:, None, None]
+            k = dye[..., 3:4] * v_low * da[3]
+            lash = lash + (da[:3] - lash) * k
+        c = np.where(rid == 1, lash, c)
+    return c
 
 
 def bake_eye(D, colors, floats):
@@ -248,7 +266,8 @@ def bake(info, images, srgb_of):
             if im.size != (B.shape[1], B.shape[0]):
                 im = im.convert("RGBA").resize((B.shape[1], B.shape[0]), Image.NEAREST)
             ilm = load(im, srgb_of["_ILMMap"])
-        rgb, alpha = bake_face(B, colors, floats, ilm), np.ones(B.shape[:2], np.float32)
+        dye = load(images["_DyeingTex"], srgb_of["_DyeingTex"], B.shape[:2]) if "_DyeingTex" in images else None
+        rgb, alpha = bake_face(B, colors, floats, ilm, dye), np.ones(B.shape[:2], np.float32)
     elif k == "eye" and "_DiffuseMap" in images:
         D = load(images["_DiffuseMap"], srgb_of["_DiffuseMap"])
         rgb, alpha = bake_eye(D, colors, floats), D[..., 3]

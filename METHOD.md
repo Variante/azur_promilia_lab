@@ -136,11 +136,14 @@ default and built with `--variant starcolor`.
 `azurlab/albedo.py` bakes the base colour from formulas read in the shipped
 DXBC: hair gradient and AO; four dye layers plus the skin layer on cloth;
 face regions from `_ILMMap.z` (skin tint only on skin, so eye whites stay
-white); eye iris lerps; eyebrow tint. The viewer adds a port of the toon
+white; region 1 is the eyelash strip, recoloured from `_DyeingColorAMin/Max`,
+else the lashes stay white); eye iris lerps; eyebrow tint. The viewer adds a port of the toon
 lighting, the effect shaders (`Effect/Common`, `Effect/Crystal`), the game's
 ACES + grading LUT tone path and bloom (each documented where it is
-implemented in `webui/app.js`). Two traps: game normal maps are two-channel
-(rebuild z), and HDR-flagged material colours are already linear.
+implemented in `webui/app.js`). Three traps: game normal maps are two-channel
+(rebuild z); HDR-flagged material colours are already linear; and day is
+`_DayNightValue = 1` (the Eyes pass is neutral only at 1), so 0 selects each
+layer's cool night ramp row and turned kibo bodies mauve.
 
 **Shadow proxies** (`*_shadowproxy_*`) use a shadow-caster-only shader: the
 viewer renders them into the shadow map only.
