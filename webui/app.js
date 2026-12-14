@@ -772,8 +772,9 @@ async function loadModel(url) {
 // Globals the client sets at runtime (_MainLightColor, _DayNightValue,
 // _MainLightColorLimit, weather/timeline grading) use neutral values here:
 // white light, day, limit 1. Day is _DayNightValue = 1: the Eyes pass tints its
-// colour by (0.843,0.925,0.961) + 0.157.. * value, neutral only at 1, so 0 is
-// night and selects each layer's cool ramp row (the mauve kibo bodies). The albedo is the baked one (azurlab.albedo, which
+// colour by (0.843,0.925,0.961) + 0.157.. * value, neutral only at 1 (ported in
+// eyesMaterial below), so 0 is night and selects each layer's cool ramp row
+// (the mauve kibo bodies). The albedo is the baked one (azurlab.albedo, which
 // already applies dye and the skin layer). Matcaps, wetness and the BRDF
 // highlight block are not ported.
 const TOON_SHADERS = new Set(["Lens Render Pipeline/Character/Standard", "Lens Render Pipeline/Character/Standard_Transparent"]);
@@ -1235,6 +1236,7 @@ float azSmooth(float x){x=clamp(x,0.,1.);return x*x*(3.-2.*x);}`)
 }
 async function toonMaterial(lit, info, base) {
   if (info && EFFECT_SHADERS.has(info.shader)) return effectMaterial(lit, info, base);
+  if (info && info.shader === EYES_SHADER && info.textures?._DiffuseMap) return eyesMaterial(lit, info, base);
   if (!info || !TOON_SHADERS.has(info.shader)) return null;
   const tx = info.textures || {}, f = info.floats || {}, c = linColors(info);
   if (!tx._ColorRamp || !tx._ILMMap || !tx._DiffuseMap) return null;
@@ -1308,6 +1310,71 @@ uniform float az_trans, az_hasNrmA; uniform sampler2D az_tNrmA; varying float az
   m.userData.toon = true;
   return m;
 }
+// `Lens Render Pipeline/Character/Eyes` pass0 (DXBC via azurlab.shaderprog).
+// The baked albedo is the shader's recolour before its last steps, so the
+// viewer adds those steps on top:
+//   _UseDiffuse <= 0.5: c *= (0.843,0.9254,0.9607) + (0.157,0.0746,0.0393) * _DayNightValue
+//   u = COLOR0.r < 0.5 ? 1-uv.x : uv.x  (flipped again by _SpecularFlipHorizontal)
+//   d = (u-0.5, uv.y-0.5);  vx = normalize(WorldToObject * viewDir).x
+//   layer k (k=1,2): a = _RotateAngle_k -/+ 25*vx degrees, p = rot(a) * d/(_ScaleX_k,_ScaleY_k) + 0.5
+//            c += _HighLightTex_k(p).rgb * _HighlightIntensity_k * _HighLightColor_k
+//   c *= 1 + 0.2 * min(mainLight, normalize(mainLight) * _MainLightColorLimit)
+// Unity UVs have V flipped against the glTF ones and object X mirrored, so both
+// are converted back before the rotation.  Layer 3 (sprite-sheet expression)
+// and _AddMatcap default to 'black' and are left out (one is bound on 21 of
+// 102 eye materials, the other on none); _MainLightColorLimit and the
+// fake-light/weather terms are runtime globals left neutral (limit 1).
+const EYES_SHADER = "Lens Render Pipeline/Character/Eyes";
+async function eyesMaterial(lit, info, base) {
+  const tx = info.textures || {}, f = info.floats || {}, c = linColors(info);
+  const hl = await Promise.all([tx._HighLightTex1, tx._HighLightTex2].map((t) => (t ? texOf(base, t, true) : null)));
+  const m = new THREE.MeshBasicMaterial({ map: lit.map, color: 0xffffff, transparent: lit.transparent,
+    alphaTest: lit.alphaTest, side: lit.side, opacity: lit.opacity });
+  m.name = lit.name;
+  const col = (k) => new THREE.Color(...(c[k] || [1, 1, 1]).slice(0, 3));
+  const u = {
+    az_dayNight: AZ_DAY, az_dayTint: { value: (f._UseDiffuse ?? 0) <= 0.5 ? 1 : 0 },
+    az_hl1: { value: hl[0] || WHITE_TEX }, az_hl2: { value: hl[1] || WHITE_TEX },
+    az_hlI: { value: new THREE.Vector2(hl[0] ? f._HighlightIntensity1 ?? 0 : 0, hl[1] ? f._HighlightIntensity2 ?? 0 : 0) },
+    az_hlC1: { value: col("_HighLightColor1") }, az_hlC2: { value: col("_HighLightColor2") },
+    az_rot: { value: new THREE.Vector2(f._RotateAngle1 ?? 0, f._RotateAngle2 ?? 0) },
+    az_scale: { value: new THREE.Vector4(f._ScaleX1 ?? 1, f._ScaleY1 ?? 1, f._ScaleX2 ?? 1, f._ScaleY2 ?? 1) },
+    az_flip: { value: f._SpecularFlipHorizontal ?? 0 },
+  };
+  m.onBeforeCompile = (sh) => {
+    Object.assign(sh.uniforms, u);
+    sh.vertexShader = sh.vertexShader.replace("#include <common>", "#include <common>\nattribute vec4 color; varying float azVR; varying vec3 azObjV;")
+      .replace("#include <project_vertex>", `#include <project_vertex>
+azVR = color.r;
+azObjV = (inverse(modelMatrix) * vec4(cameraPosition, 1.0)).xyz - transformed;`);
+    sh.fragmentShader = sh.fragmentShader
+      .replace("#include <common>", `#include <common>
+uniform float az_dayNight, az_dayTint, az_flip; uniform sampler2D az_hl1, az_hl2; uniform vec2 az_hlI, az_rot;
+uniform vec4 az_scale; uniform vec3 az_hlC1, az_hlC2; varying float azVR; varying vec3 azObjV;`)
+      .replace("#include <opaque_fragment>", `
+{
+  vec3 colr = outgoingLight;
+  if (az_dayTint > 0.5) colr *= vec3(0.843, 0.9254, 0.9607) + vec3(0.157, 0.0746, 0.0393) * az_dayNight;
+  vec2 uv = vec2(vMapUv.x, 1.0 - vMapUv.y);           // Unity texture space
+  float uu = azVR < 0.5 ? 1.0 - uv.x : uv.x;
+  if (az_flip != 0.0) uu = 1.0 - uu;
+  vec2 d = vec2(uu, uv.y) - 0.5;
+  float vx = -normalize(azObjV).x;                    // glTF mirrors Unity's object X
+  vec2 a = radians(az_rot + vec2(-25.0, 25.0) * vx);
+  vec4 q = vec4(d, d) / az_scale;
+  vec2 p1 = vec2(q.x * cos(a.x) - sin(a.x) * q.y, q.y * cos(a.x) + sin(a.x) * q.x) + 0.5;
+  vec2 p2 = vec2(q.z * cos(a.y) - sin(a.y) * q.w, q.w * cos(a.y) + sin(a.y) * q.z) + 0.5;
+  colr += texture2D(az_hl1, vec2(p1.x, 1.0 - p1.y)).rgb * az_hlI.x * az_hlC1;
+  colr += texture2D(az_hl2, vec2(p2.x, 1.0 - p2.y)).rgb * az_hlI.y * az_hlC2;
+  colr *= 1.0 + 0.2 * min(vec3(1.0), normalize(vec3(1.0)));
+  outgoingLight = colr;
+}
+#include <opaque_fragment>`);
+  };
+  m.customProgramCacheKey = () => "azurlab-eyes";
+  m.userData.toon = true;
+  return m;
+}
 async function prepareToon(model, url) {
   const base = url.slice(0, url.lastIndexOf("/") + 1);
   let infos = [];
@@ -1332,7 +1399,7 @@ async function prepareToon(model, url) {
 
 // "albedo" shows the base colour unlit: that is what character.py bakes from
 // the shader's own albedo math (azurlab.albedo); "lit" is three.js PBR; "toon"
-// ports the game's Standard character shader (others fall back to albedo).
+// ports the game's Standard and Eyes character shaders (others fall back to albedo).
 function applyShading(v) {
   const mode = localStorage.getItem("azurlab.shading") || "toon";
   v.model?.traverse((o) => {
