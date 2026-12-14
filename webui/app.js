@@ -506,7 +506,7 @@ void main() { gl_FragColor = vec4(mix(texture2D(hi, vUv).rgb, texture2D(lo, vUv)
     { hi: { value: null }, lo: { value: null } });
   const tl = 0.2126 * BLOOM.tint[0] + 0.7152 * BLOOM.tint[1] + 0.0722 * BLOOM.tint[2];
   const tint = new THREE.Vector3(...BLOOM.tint.map((v) => g2l(v) / Math.max(g2l(tl), 1e-4)));
-  const fin = mk(`uniform sampler2D src, bloom; uniform vec3 bg, tint; uniform float bloomI, curve; varying vec2 vUv;
+  const fin = mk(`uniform sampler2D src, bloom; uniform vec3 bg, tint; uniform float bloomI, curve, exposure; varying vec2 vUv;
 const float P = ${P.toFixed(4)}, a = ${a.toFixed(4)}, m = ${m.toFixed(4)}, l = ${l.toFixed(4)}, c = ${c.toFixed(4)}, b = ${b.toFixed(4)};
 vec3 gt(vec3 x) {
   float l0 = ((P - m) * l) / a, S0 = m + l0, S1 = m + a * l0, C2 = (a * P) / (P - S1), CP = -C2 / P;
@@ -555,10 +555,10 @@ vec3 gameGrade(vec3 c) {
 vec3 srgb(vec3 v) { v = clamp(v, 0.0, 1.0); return mix(v * 12.92, 1.055 * pow(v, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, v)); }
 void main() {
   vec4 s = texture2D(src, vUv);                         // premultiplied over a clear target
-  vec3 x = s.rgb + bg * (1.0 - clamp(s.a, 0.0, 1.0));   // viewer backdrop (not bloomed)
-  if (bloomI > 0.0) x += texture2D(bloom, vUv).rgb * bloomI * tint;
+  vec3 x = s.rgb * exposure + bg * (1.0 - clamp(s.a, 0.0, 1.0));   // viewer backdrop (not bloomed, not exposed)
+  if (bloomI > 0.0) x += texture2D(bloom, vUv).rgb * bloomI * tint * exposure;
   gl_FragColor = vec4(srgb(curve > 1.5 ? gameGrade(x) : curve > 0.5 ? gt(x) : x), 1.0);
-}`, { src: { value: rt.texture }, bloom: { value: null }, bg: { value: new THREE.Color() }, tint: { value: tint }, bloomI: { value: 0 }, curve: { value: 2 },
+}`, { src: { value: rt.texture }, bloom: { value: null }, bg: { value: new THREE.Color() }, tint: { value: tint }, bloomI: { value: 0 }, curve: { value: 2 }, exposure: AZ_EXPOSURE,
     smhS: { value: new THREE.Vector3(...GRADE.shadows) }, smhM: { value: new THREE.Vector3(...GRADE.midtones) }, smhH: { value: new THREE.Vector3(...GRADE.highlights) },
     smhLim: { value: new THREE.Vector4(...GRADE.limits) }, gradeCon: { value: GRADE.contrast } });
   const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), fin); quad.frustumCulled = false;
@@ -646,25 +646,37 @@ function viewer() {
     <label class="topbar-control" title="Game: the shipped UberPost path (ACES tonemap + the common volume's grading). GT: the curve the volume's settings name, which no shipped shader contains"><span class="topbar-control-label">Tone</span>
     <select id="tone"><option value="game">Game (ACES + grading)</option><option value="gt">GT curve (volume setting)</option><option value="off">Off (clip HDR)</option></select></label>
     <label class="topbar-control" title="Bloom from the same volume: intensity 3, threshold 0.9, scatter 0.9"><span class="topbar-control-label">Bloom</span>
-    <select id="bloom"><option value="on">Game bloom</option><option value="off">Off</option></select></label>`;
+    <select id="bloom"><option value="on">Game bloom</option><option value="off">Off</option></select></label>
+    <label class="topbar-control" title="Toon ramp row the game picks by time of day (_DayNightValue): right = day (1), left = night (0)"><span class="topbar-control-label">Day</span>
+    <input type="range" id="daynight" min="0" max="1" step="0.05"></label>
+    <label class="topbar-control" title="Scene exposure before tone mapping (double-click to reset to 1). The game's runtime light level is not stored in any asset."><span class="topbar-control-label">Light</span>
+    <input type="range" id="exposure" min="0.5" max="2.5" step="0.05"><span class="mono dim" id="exposure-v"></span></label>`;
   host.append(bar);
   $("#shading", bar).value = localStorage.getItem("azurlab.shading") || "toon";
   $("#shading", bar).onchange = (e) => { try { localStorage.setItem("azurlab.shading", e.target.value); } catch {} applyShading(three); };
   $("#tone", bar).value = toneMode();
   $("#tone", bar).onchange = (e) => { try { localStorage.setItem("azurlab.tone2", e.target.value); } catch {} setViewerBg(three); };
   $("#bloom", bar).value = bloomMode();
+  const dn = $("#daynight", bar), ex = $("#exposure", bar), exv = $("#exposure-v", bar);
+  dn.value = AZ_DAY.value; ex.value = AZ_EXPOSURE.value; exv.textContent = "×" + AZ_EXPOSURE.value.toFixed(2);
+  dn.oninput = () => { AZ_DAY.value = +dn.value; try { localStorage.setItem("azurlab.day", dn.value); } catch {} };
+  ex.oninput = () => { AZ_EXPOSURE.value = +ex.value; exv.textContent = "×" + AZ_EXPOSURE.value.toFixed(2); try { localStorage.setItem("azurlab.exposure", ex.value); } catch {} };
+  ex.ondblclick = dn.ondblclick = (e) => { e.target.value = 1; e.target.oninput(); };
   $("#bloom", bar).onchange = (e) => { try { localStorage.setItem("azurlab.bloom", e.target.value); } catch {} };
   const post = postPass();
   const draw = () => {
     const curve = toneMode(), bloom = bloomMode() === "on";
-    if (curve !== "off" || bloom) post(renderer, scene, camera, { curve, bloom }); else renderer.render(scene, camera);
+    if (curve !== "off" || bloom || AZ_EXPOSURE.value !== 1) post(renderer, scene, camera, { curve, bloom }); else renderer.render(scene, camera);
   };
   // thumbnail snapshot: one extra frame without grid/ground, read back in the
   // same task (the canvas has no preserved drawing buffer)
   three.snapshot = () => {
     const vis = [grid.visible, ground.visible];
+    const light = [AZ_DAY.value, AZ_EXPOSURE.value];
     grid.visible = ground.visible = false;
+    AZ_DAY.value = AZ_EXPOSURE.value = 1;   // thumbnails use the default daylight
     draw();
+    [AZ_DAY.value, AZ_EXPOSURE.value] = light;
     const url = renderer.domElement.toDataURL("image/png");
     [grid.visible, ground.visible] = vis;
     return url;
@@ -1004,6 +1016,14 @@ async function commonMaterial(lit, info, base) {
 }
 // shared clock for time-driven effect shaders (Unity _Time.y)
 const AZ_TIME = { value: 0 };
+// Daylight controls (viewer toolbar, persisted): the toon shader's day/night
+// ramp row (_DayNightValue: 1 = day, 0 = night) and an exposure on the scene
+// before tone mapping. The game's runtime main-light level is a global set in
+// code, not in any asset, so the default exposure 1 is the neutral reading,
+// not a measured one; both are viewing aids (thumbnails use the defaults).
+const lsNum = (k, d) => { const v = parseFloat(localStorage.getItem(k)); return Number.isFinite(v) ? v : d; };
+const AZ_DAY = { value: lsNum("azurlab.day", 1) };
+const AZ_EXPOSURE = { value: lsNum("azurlab.exposure", 1) };
 const EFFECT_SHADERS = new Set(["Lens Render Pipeline/Effect/Crystal", "Lens Render Pipeline/Character/Expression", "Lens Render Pipeline/Effect/Common"]);
 const v4 = (c, d = [1, 1, 1, 1]) => new THREE.Vector4(...(c || d));
 // Unity serialises material Colors in gamma space and converts them with
@@ -1238,7 +1258,7 @@ async function toonMaterial(lit, info, base) {
   m.name = lit.name;
   const u = {
     az_tRamp: { value: ramp }, az_tIlm: { value: ilm }, az_tDiff: { value: diff },
-    az_rampTexelY: { value: 1 / (ramp.image?.height || 10) }, az_dayNight: { value: 1 },
+    az_rampTexelY: { value: 1 / (ramp.image?.height || 10) }, az_dayNight: AZ_DAY,
     az_aoRump: { value: f._AOIntensity_Rump ?? 0 }, az_aoPow: { value: f._AORampPower ?? 1 },
     az_emissive: { value: f._EmissiveIntensity ?? 1 },
     az_fresMin: { value: f._FresnelMin ?? 0.5 }, az_fresMax: { value: f._FresnelMax ?? 1 }, az_fresPow: { value: f._FresnelPow ?? 5 },

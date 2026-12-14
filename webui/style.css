@@ -245,6 +245,8 @@ details summary { cursor: pointer; color: var(--muted); font-size: 12px; margin-
 #viewer canvas { display: block; }
 .viewer-hint { position: absolute; inset: auto 10px 8px auto; font-size: 11px; color: var(--muted); pointer-events: none; }
 .viewer-toolbar { position: absolute; left: 8px; top: 8px; display: flex; gap: 6px; }
+.viewer-toolbar input[type=range] { width: 90px; }
+.viewer-toolbar #exposure-v { padding: 0 6px 0 2px; font-size: 11px; }
 .viewer-toolbar button { height: 26px; font-size: 11px; background: var(--bg-3); }
 .part-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 

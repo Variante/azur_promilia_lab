@@ -152,6 +152,14 @@ implemented in `webui/app.js`). Three traps: game normal maps are two-channel
 `_DayNightValue = 1` (the Eyes pass is neutral only at 1), so 0 selects each
 layer's cool night ramp row and turned kibo bodies mauve.
 
+**Light level.** The character main-light level and any runtime exposure are
+globals set in code, not stored in an asset (the common volume overrides only
+contrast and shadows/midtones/highlights), so the viewer lights at a neutral 1.
+Its Day and Light toolbar sliders (ramp row, pre-tonemap exposure) are viewing
+aids, not measurements. Dark saturated materials (e.g. 108001's crimson hair
+and boots) sit low on the ACES curve at 1 and read darker than the game's art;
+Light ≈ 1.5 is closer. Thumbnails always use the defaults.
+
 **Shadow proxies** (`*_shadowproxy_*`) use a shadow-caster-only shader: the
 viewer renders them into the shadow map only.
 
