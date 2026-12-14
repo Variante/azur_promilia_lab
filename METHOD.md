@@ -38,7 +38,7 @@ Run from the repo root, in this order. Outputs go to `exports\`, indexes to
 | Audio | `python -m azurlab.wwise`, `azurlab.audiotext` | Wwise media id -> event/bank; event line text and speaker |
 | Characters | `python -m azurlab.creatures`, `azurlab.build_all --jobs 8` | prefab -> Part join; every prefab -> skinned glTF (~25 min) |
 | Images | `python -m azurlab.images --jobs 12` | every Texture2D/Sprite -> PNG + `data\images.sqlite` |
-| Browse | `python -m azurlab.serve` | WebUI at http://127.0.0.1:8790/ |
+| Browse | `python -m azurlab.serve` | WebUI at http://127.0.0.1:8790/; makes missing or stale Characters thumbnails in the background with headless Edge (`--no-auto-thumbs` to skip; `azurlab.thumbs` runs it by hand) |
 
 Single-item tools: `azurlab.character <prefab>` (one build),
 `azurlab.anim states <prefab>`, `azurlab.albedo [prefab..] --kind face`
@@ -130,7 +130,14 @@ renderers `binding`, 23 `binding_differs`, 3 `part_missing`). Bone lists are
 unioned by hash; rigid one-bone meshes are still skinned so they follow the
 head. Skin recipes (`MeshRecipe`) add per-renderer dye colours and texture
 overrides; `colorType` 17 groups are an alternative crystal look, skipped by
-default and built with `--variant starcolor`.
+default and built with `--variant starcolor`. The client recolours that crystal
+per kibo from table `pet_color` (15 schemes; `pet.petColorParam` draws
+1001..1015 at equal weight) in C# (`C_BiologyAvatar.SetStarColor`, not readable
+offline). The viewer's Scheme picker maps columns to Crystal properties by name
+only (`conditional`): `configId`→`_InnerTex1`, `colorRgb1/2`→
+`_Layer1GradualColor1/2`, `colorHsv`→`_InnerTex1Hue/Saturation/Value`,
+`FlowHsv`→`_FlowColor`, `tintColor/tintRange/rimPower`→`_TintColor/_TintRange/
+_RimPower`; cells are `r|g|b|a|exposure` (sRGB bytes, linear × 2^exposure).
 
 **Colour.** Lens textures are data, not colours (dye masks, hair gradients).
 `azurlab/albedo.py` bakes the base colour from formulas read in the shipped

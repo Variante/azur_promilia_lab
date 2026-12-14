@@ -379,19 +379,57 @@ def prefab_names():
 
 THUMB_DIR = EXPORT_DIR / "thumbs"
 _thumb_run = {}   # set by POST /api/thumbs/done (azurlab.thumbs waits on it)
+# Bump when the viewer's rendering changes (shader ports, tone, lighting): every
+# thumbnail older than this counts as missing and is made again.
+# 2026-12-13: day ramp rows (_DayNightValue = 1), eyelash colour, star schemes.
+THUMB_EPOCH = 1797204000
 
 
 def thumb_url(name):
-    """`/exports/thumbs/<name>.webp?v=<mtime>` if a thumbnail exists and is not
-    older than the build's glTF (a rebuild invalidates it), else None."""
+    """`/exports/thumbs/<name>.webp?v=<mtime>` if a thumbnail exists and is
+    newer than the build's glTF and `materials.json` (a rebuild or an
+    `azurlab.albedo` re-bake invalidates it) and than `THUMB_EPOCH`, else None."""
     t = THUMB_DIR / f"{name}.webp"
     if not t.is_file():
         return None
-    g = next((EXPORT_DIR / "characters" / name).glob("*.gltf"), None)
     mt = t.stat().st_mtime
-    if g is not None and g.stat().st_mtime > mt:
+    if mt < THUMB_EPOCH:
         return None
+    d = EXPORT_DIR / "characters" / name
+    for src in [next(d.glob("*.gltf"), None), d / "materials.json"]:
+        if src is not None and src.is_file() and src.stat().st_mtime > mt:
+            return None
     return f"/exports/thumbs/{name}.webp?v={int(mt)}"
+
+
+_auto = {"server": None, "lock": threading.Lock(), "state": "idle"}
+
+
+def auto_thumbs(delay=0.0):
+    """Make missing thumbnails in the background (`azurlab.thumbs` against this
+    server). Started at server start and after every build job; one run at a
+    time, a no-op when nothing is missing, Edge is absent or `--no-auto-thumbs`."""
+    if not _auto["server"]:
+        return
+
+    def run():
+        if delay:
+            time.sleep(delay)
+        if not _auto["lock"].acquire(blocking=False):
+            return
+        try:
+            if not thumbs_missing():
+                return
+            from . import thumbs
+            _auto["state"] = "running"
+            thumbs.main(["--server", _auto["server"]])
+        except BaseException as e:  # noqa: BLE001 - thumbs.main may sys.exit
+            print(f"auto thumbnails stopped: {e!r}", flush=True)
+        finally:
+            _auto["state"] = "idle"
+            _auto["lock"].release()
+
+    threading.Thread(target=run, daemon=True).start()
 
 
 def thumbs_missing():
@@ -473,6 +511,8 @@ def start_job(args, label):
                                timeout=3600)
             job["log"] = (p.stdout + p.stderr)[-20000:]
             job["state"] = "done" if p.returncode == 0 else "failed"
+            if job["state"] == "done" and args[:1] == ["azurlab.character"]:
+                auto_thumbs(delay=20)  # let the viewer that asked for it capture first
         except Exception as e:  # noqa: BLE001
             job["log"] += repr(e)
             job["state"] = "failed"
@@ -821,7 +861,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/thumbs/missing":
                 return self._json({"missing": thumbs_missing()})
             if path == "/api/thumbs/status":
-                return self._json({"done": _thumb_run.get("done")})
+                return self._json({"done": _thumb_run.get("done"), "auto": _auto["state"]})
             if path == "/api/anim/states":
                 from .anim import states
                 return self._json(states(idb(), q["prefab"]))
@@ -866,12 +906,17 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8790)
+    ap.add_argument("--no-auto-thumbs", action="store_true",
+                    help="do not make missing Characters thumbnails in the background")
     a = ap.parse_args(argv)
     srv = ThreadingHTTPServer((a.host, a.port), Handler)
     # The in-bank media index walks every exported bank once (~1 min); warm it
     # in the background so the first in-bank playback does not wait for it.
     threading.Thread(target=lambda: (audio_data(), audio_text(), bank_media_index()), daemon=True).start()
     print(f"azurlab WebUI: http://{a.host}:{a.port}/", flush=True)
+    if not a.no_auto_thumbs:
+        _auto["server"] = f"http://127.0.0.1:{a.port}"
+        auto_thumbs(delay=5)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

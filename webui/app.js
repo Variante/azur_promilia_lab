@@ -1103,6 +1103,8 @@ async function effectMaterial(lit, info, base) {
     // matcap: textureLod at round((1 - _MatcapSmoothness) * 10), x _MatcapIntensity
     az_mcapP: { value: new THREE.Vector2(Math.round((1 - (f._MatcapSmoothness ?? 1)) * 10), f._MatcapIntensity ?? 1) },
   };
+  // star-colour schemes (pet_color rows) rewrite these uniforms in place
+  m.userData.crystal = { U, def: Object.fromEntries(STAR_KEYS.map((k) => [k, U[k].value?.clone ? U[k].value.clone() : U[k].value])) };
   if (info.overlay) {
     // star colour: an extra material over the last sub-mesh of the dyed body;
     // it shows only where its mask passes the clip
@@ -1397,7 +1399,7 @@ function charGallery(all) {
   const nothumb = all.filter((c) => c.built && !c.built.thumb).length;
   g.innerHTML = tiles.length ? `<div class="gallery-grid">${tiles.map(([c, i]) =>
     `<button type="button" class="tile" data-i="${i}" title="${esc(c.prefab)}"><img loading="lazy" src="${esc(c.built.thumb)}" alt=""><span>${esc(nameLine(c) || c.prefab)}</span></button>`).join("")}</div>
-    ${nothumb ? `<p class="hint">${fmt(nothumb)} built prefabs have no thumbnail yet (python -m azurlab.thumbs)</p>` : ""}`
+    ${nothumb ? `<p class="hint">${fmt(nothumb)} built prefabs have no current thumbnail yet; the server makes them in the background (or run python -m azurlab.thumbs)</p>` : ""}`
     : `<p class="hint">Pick a prefab on the left. Thumbnails appear here after <code>python -m azurlab.thumbs</code>.</p>`;
   $$(".tile", g).forEach((b) => (b.onclick = () => openRow($("#char-list"), all, +b.dataset.i)));
   g.hidden = !!CHAR.prefab;
@@ -1482,6 +1484,45 @@ async function thumbRun() {
 }
 // Alternative looks built with `azurlab.character --variant` (see METHOD.md)
 const VARIANT_LABEL = { starcolor: "star colour (crystal)" };
+// Star-colour schemes: table `pet_color` (15 rows; `pet.petColorParam` draws one
+// of 1001..1015 at 50 each). The client applies a row to the crystal material in
+// C# (`C_BiologyAvatar.SetStarColor`), which is not readable offline, so the
+// column -> property mapping below follows the column names and comments
+// (conditional): configId -> _InnerTex1; colorRgb1/2 -> _Layer1GradualColor1/2;
+// colorHsv -> _InnerTex1Hue/Saturation/Value; FlowHsv -> _FlowColor;
+// tintColor/tintRange/rimPower -> _TintColor/_TintRange/_RimPower. Colour cells
+// are "r|g|b|a|intensity" in 0..255 sRGB plus an HDR exposure: linear x 2^intensity.
+const STAR_KEYS = ["az_t1", "az_g1", "az_g2", "az_hue", "az_sat", "az_val", "az_flowC", "az_tint", "az_tintRange", "az_rimPow"];
+let STAR_ROWS = null;
+async function starRows() {
+  if (!STAR_ROWS) {
+    try { STAR_ROWS = (await (await fetch("/raw/tables/pet_color.json")).json()).rows || []; } catch { STAR_ROWS = []; }
+  }
+  return STAR_ROWS;
+}
+function starCell(s) {
+  const v = String(s || "").split("|").map(Number);
+  const k = 2 ** (v[4] || 0);
+  return new THREE.Vector4(g2l(v[0] / 255) * k, g2l(v[1] / 255) * k, g2l(v[2] / 255) * k, v[3] ?? 1);
+}
+const starCss = (s) => { const v = String(s || "").split("|"); return `rgb(${v[0]},${v[1]},${v[2]})`; };
+async function applyStarScheme(model, row) {
+  const mats = [];
+  model?.traverse((o) => { if (o.isMesh) for (const m of [].concat(o.material)) if (m.userData.crystal) mats.push(m.userData.crystal); });
+  const tex = row ? await loadTex("/exports/images/ResourcesAssets/" + row.configId, { srgb: true }) : null;
+  if (tex) { tex.wrapS = tex.wrapT = THREE.RepeatWrapping; tex.needsUpdate = true; }
+  for (const { U, def } of mats) {
+    for (const k of STAR_KEYS) U[k].value = def[k]?.clone ? def[k].clone() : def[k];
+    if (!row) continue;
+    const hsv = String(row.colorHsv || "").split("|").map(Number);
+    if (tex) U.az_t1.value = tex;
+    U.az_g1.value = starCell(row.colorRgb1); U.az_g2.value = starCell(row.colorRgb2);
+    U.az_hue.value = hsv[0] || 0; U.az_sat.value = new THREE.Vector2(def.az_sat.x, hsv[1] ?? 0); U.az_val.value = hsv[2] ?? 0;
+    U.az_flowC.value = starCell(row.FlowHsv); U.az_tint.value = starCell(row.tintColor);
+    U.az_tintRange.value = row.tintRange ?? def.az_tintRange; U.az_rimPow.value = Math.min(row.rimPower ?? 0, 0.99);
+  }
+  return mats.length;
+}
 async function charDetail(c) {
   const el = $("#char-info");
   // The animation panel below is about to be replaced: detach the previous
@@ -1495,6 +1536,8 @@ async function charDetail(c) {
     <label class="check"><input type="checkbox" id="shadow"> include shadow proxies</label>
     ${c.built?.variants ? `<label class="check" title="MeshRecipe colour groups the game applies only for that look (colorType 17 = kibo star colour)">Look
       <select id="char-look"><option value="">default</option>${Object.keys(c.built.variants).map((v) => `<option value="${esc(v)}"${v === c.look ? " selected" : ""}>${esc(VARIANT_LABEL[v] || v)}</option>`).join("")}</select></label>` : ""}
+    ${c.look === "starcolor" ? `<label class="check" title="pet_color row applied to the crystal layer (mapping by column names, see METHOD.md)">Scheme
+      <select id="char-star"><option value="">material default</option></select></label>` : ""}
     <span class="hint" id="build-state"></span></div>
     <div id="anim-box"></div><div id="phys-box"></div><div id="mesh-chips"></div>
     ${c.parts.length ? `<div class="section-title">renderers → Parts (BiologyAvatar)</div>
@@ -1526,6 +1569,12 @@ async function charDetail(c) {
       if (!gltf) return; // superseded by a newer selection
       $("#build-state").textContent = "";
       $("#mesh-chips").innerHTML = partChips(gltf); bindChips(gltf);
+      if ($("#char-star")) {
+        const rows = await starRows(), sel = $("#char-star");
+        sel.innerHTML += rows.map((r) => `<option value="${r.starcolorId}" style="color:${starCss(r.colorRgb1)}">${r.starcolorId} ■ ${esc(r.colorRgb1.split("|").slice(0, 3).join(","))}</option>`).join("");
+        sel.onchange = async () => { c.star = sel.value; await applyStarScheme(three.model, rows.find((r) => String(r.starcolorId) === sel.value)); };
+        if (c.star) { sel.value = c.star; sel.onchange(); }
+      }
       // Parts the prefab names but the installed client does not ship (absent
       // Part asset, or a Part whose mesh references are null) are a game-data
       // gap, not a build failure: say so instead of silently showing less.

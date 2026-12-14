@@ -309,6 +309,8 @@ def rebake(build_dir, kinds=("face",)) -> int:
             continue
         baked[0].save(d / alb["file"])
         n += 1
+    if n:  # the build's look changed: its WebUI thumbnail is now stale (serve.thumb_url)
+        (d / "materials.json").touch()
     return n
 
 
