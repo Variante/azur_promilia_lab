@@ -153,13 +153,21 @@ implemented in `webui/app.js`). Three traps: game normal maps are two-channel
 `_DayNightValue = 1` (the Eyes pass is neutral only at 1), so 0 selects each
 layer's cool night ramp row and turned kibo bodies mauve.
 
-**Light level.** The character main-light level and any runtime exposure are
-globals set in code, not stored in an asset (the common volume overrides only
-contrast and shadows/midtones/highlights), so the viewer lights at a neutral 1.
-Its Day and Light toolbar sliders (ramp row, pre-tonemap exposure) are viewing
-aids, not measurements. Dark saturated materials (e.g. 108001's crimson hair
-and boots) sit low on the ACES curve at 1 and read darker than the game's art;
-Light ≈ 1.5 is closer. Thumbnails always use the defaults.
+**Light level.** Scene directional lights do carry levels (`Sun` mostly
+colour (1, .86, .86) × 3.38, `MainLight_Timeline` × 1–2.5, `Moon` × 0.001–1),
+but the character passes (Standard, Eyes) never scale diffuse colour by them:
+the only main-light term is `1 + 0.2·min(L, normalize(L)·_MainLightColorLimit·k)`
+(k = ILM alpha, 1 on skin), so the level moves diffuse colour by at most
+0.2·limit per channel and not at all once |L| exceeds limit·k (every scene sun
+at limit 1). Only the rim (`_RimMainLightRatio` > 0, mostly 0.2 or 0.7, on
+over half the exported Standard materials) and the
+unported specular/wet terms read the raw light. `_MainLightColorLimit` and any
+runtime exposure are globals set in code (the common volume overrides only
+contrast and shadows/midtones/highlights), so the viewer uses limit 1 and white
+light. Its Day and Light toolbar sliders (ramp row, pre-tonemap exposure) are
+viewing aids. Dark saturated materials (e.g. 108001's crimson hair and boots)
+sit low on the ACES curve and read darker than the game's art; Light ≈ 1.5 is
+closer. Thumbnails always use the defaults.
 
 **Shadow proxies** (`*_shadowproxy_*`) use a shadow-caster-only shader: the
 viewer renders them into the shadow map only.

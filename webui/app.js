@@ -1019,9 +1019,11 @@ async function commonMaterial(lit, info, base) {
 const AZ_TIME = { value: 0 };
 // Daylight controls (viewer toolbar, persisted): the toon shader's day/night
 // ramp row (_DayNightValue: 1 = day, 0 = night) and an exposure on the scene
-// before tone mapping. The game's runtime main-light level is a global set in
-// code, not in any asset, so the default exposure 1 is the neutral reading,
-// not a measured one; both are viewing aids (thumbnails use the defaults).
+// before tone mapping. The character passes clamp the main light to
+// normalize(L) * _MainLightColorLimit before it brightens diffuse colour, so the
+// scene suns' levels (x1.5-3.4) do not change it; the limit and any runtime
+// exposure are globals set in code, so exposure 1 is the shader's own reading
+// at limit 1. Both are viewing aids (thumbnails use the defaults).
 const lsNum = (k, d) => { const v = parseFloat(localStorage.getItem(k)); return Number.isFinite(v) ? v : d; };
 const AZ_DAY = { value: lsNum("azurlab.day", 1) };
 const AZ_EXPOSURE = { value: lsNum("azurlab.exposure", 1) };
