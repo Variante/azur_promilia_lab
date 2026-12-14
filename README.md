@@ -65,9 +65,9 @@ python -m azurlab.serve --port 8790    :: then open http://127.0.0.1:8790/
 | Page | What it shows |
 | --- | --- |
 | Overview | the installed build and how much has been recovered |
-| Characters | every character, outfit, pet, enemy and NPC as a 3D model with the game's shading and animations |
+| Characters | every character, outfit, pet, enemy and NPC as a 3D model with the game's shading and animations; Day picks the day or night toon ramp and Light sets exposure |
 | Images | every texture and sprite, by game path |
-| Audio | voice and sound, by event name, with subtitle text when the game has it |
+| Audio | voice and sound, by event name, with subtitle text when the game has it; pick an event to play its media |
 | Tables | the game's config tables |
 
 **Theme** switches between *Atlas* (light) and *Starsea* (dark); `?theme=atlas`
